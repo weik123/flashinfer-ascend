@@ -12,9 +12,7 @@ NUM_HEADS = 32
 Q_LORA = 1536
 MX_GROUPS = Q_LORA // 32
 MX_PAIRS = MX_GROUPS // 2
-CACHE_PAGES = 4096
 CACHE_ROWS = 128
-CACHE_SLOTS = CACHE_PAGES * CACHE_ROWS
 MIN_T = 1
 MAX_T = 256
 
@@ -61,8 +59,6 @@ def infer(arguments, layouts):
         "ln_w": (HEAD_DIM,),
         "ln_b": (HEAD_DIM,),
         "had": (HEAD_DIM, HEAD_DIM),
-        "k_cache": (CACHE_PAGES, CACHE_ROWS, 1, HEAD_DIM),
-        "k_scale_cache": (CACHE_PAGES, CACHE_ROWS, 1, 1),
         "slots": (t,),
     }
     for name, shape in expected.items():
@@ -70,6 +66,23 @@ def infer(arguments, layouts):
             raise ValueError(
                 f"{name} must have shape {shape}, got {_shape(values[name])}"
             )
+
+    cache_shape = _shape(values["k_cache"])
+    if (
+        len(cache_shape) != 4
+        or cache_shape[1:] != (CACHE_ROWS, 1, HEAD_DIM)
+        or cache_shape[0] < 1
+    ):
+        raise ValueError(
+            "k_cache must have shape [P,128,1,128] with P >= 1"
+        )
+    pages = cache_shape[0]
+    scale_shape = _shape(values["k_scale_cache"])
+    if scale_shape != (pages, CACHE_ROWS, 1, 1):
+        raise ValueError(
+            f"k_scale_cache must have shape {(pages, CACHE_ROWS, 1, 1)}, "
+            f"got {scale_shape}"
+        )
 
     dtypes = {
         "hidden": "bfloat16",
@@ -89,7 +102,7 @@ def infer(arguments, layouts):
         if _dtype(values[name]) != dtype:
             raise ValueError(f"{name} requires {dtype}, got {_dtype(values[name])}")
     if layouts is not None and any(layout != "ND" for layout in layouts.values()):
-        raise ValueError("indexer_prolog requires contiguous ND tensors")
+        raise ValueError("indexer_prolog requires ND tensors")
 
     return Invocation(
         tuple(values[name] for name in INPUT_NAMES),
@@ -105,10 +118,11 @@ def infer(arguments, layouts):
 
 
 def validate_values(arguments):
-    """Reject slot addresses outside the fixed cache storage."""
+    """Reject slot addresses outside the actual cache capacity."""
     slots = arguments["slots"].detach().cpu()
-    if bool((slots < 0).any()) or bool((slots >= CACHE_SLOTS).any()):
-        raise ValueError("slots contains an address outside the fixed cache")
+    pages = int(arguments["k_cache"].shape[0])
+    if bool((slots < 0).any()) or bool((slots >= pages * CACHE_ROWS).any()):
+        raise ValueError("slots contains an address outside the cache")
 
 
 def _arguments(*values):

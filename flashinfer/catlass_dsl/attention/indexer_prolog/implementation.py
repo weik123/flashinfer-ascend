@@ -68,7 +68,7 @@ IMPLEMENTATION = CatlassDslImplementation(
         soc_models=("Ascend950",),
         physical_layouts=("ND",),
         specializations=(("tensor_contract", ("supported",)),),
-        contiguous=True,
+        contiguous=False,
     ),
     constraints=KernelConstraints(
         supported_socs=("Ascend950",),
